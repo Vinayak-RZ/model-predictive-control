@@ -75,17 +75,30 @@ integrated with explicit Euler. Illustrative parameters are
 \(U{=}45\,\mathrm{W\,K^{-1}}\), \(T_{\mathrm{amb}}{=}25\,\unitC\).
 
 \subsection{Identified prediction model}
-MPC predicts with a one-step SISO ARX model
+MPC predicts with a one-step SISO ARX model.
+When ambient temperature or heat loss is measured, a steady-state coil-power correction (kW) is added inside the roll-out,
 \begin{equation}
-  y_{k+1} = a y_k + b u_k + \hat{d}_k,
+  u_{\mathrm{ff}}
+  =
+  \frac{
+    U_{\mathrm{m}}\bigl(y - T_{\mathrm{amb,m}}\bigr)
+    -
+    U_{\mathrm{n}}\bigl(y - T_{\mathrm{amb,n}}\bigr)
+  }{\eta \cdot 1000},
+  \label{eq:uff}
+\end{equation}
+\begin{equation}
+  y_{k+1} = a y_k + b\bigl(u_k + u_{\mathrm{ff}}\bigr) + \hat{d}_k,
   \label{eq:arx}
 \end{equation}
 with \(a{=}0.978\), \(b{=}0.042\), \(\Delta t{=}1\,\mathrm{s}\) from a 120\,s least-squares step fit on the simulator (\(\mathrm{RMS}\) residual \(0.35\,\unitC\)).
-To remove steady-state offset we use the integrating disturbance of Pannocchia and Rawlings~\cite{pannocchia2003}. After the first sample,
+On the nominal plant \(u_{\mathrm{ff}}{=}0\); it is recomputed every sample once measured \(T_{\mathrm{amb}}\) or \(U\) leaves the fit.
+To remove the remaining steady-state offset we use the integrating disturbance of Pannocchia and Rawlings~\cite{pannocchia2003}.
+The first sample sets \(\hat{d}_{0}=(1-a)\,y^{\mathrm{meas}}-b\,u\), and later samples apply
 \begin{equation}
   \hat{d}_{k} \leftarrow \hat{d}_{k-1} + g\bigl(y_k^{\mathrm{meas}} - \hat{y}_{k\mid k-1}\bigr),
 \end{equation}
-with Kalman-tuned observer gain \(g{\approx}2.03\) in the retuned controller.
+with Kalman-tuned gain \(g{\approx}2.03\) (disturbance variance \(0.35\), measurement variance \(0.12\))~\cite{muske2002,maeder2010}.
 
 \subsection{MPC cost, constraints, and receding horizon}
 Over horizon \(N\) the controller chooses one free move \(u\) (control horizon \(N_u{=}1\) after the sweep in Section~\ref{sec:retune}) and minimises
@@ -99,16 +112,17 @@ The chosen \(u\) must stay inside the coil power window and the one-step slew li
   \max(u_{\min},\, u_0 - \Delta u_{\max}) \le u \le \min(u_{\max},\, u_0 + \Delta u_{\max}).
 \end{equation}
 Only the first move is applied; then the horizon shifts forward.
-We solve the problem with a bounded quasi-Newton optimiser.
+The shipped one-move problem is solved with SciPy's bounded quasi-Newton method (L-BFGS-B).
 
 \subsection{PID baseline}
-The discrete PID is
+The discrete PID, with integral state \(I_k=I_{k-1}+e_k\Delta t\), is
 \begin{equation}
-  u_k = u_{k-1} + K_p e_k + K_i \sum e + K_d \frac{e_k - e_{k-1}}{\Delta t},
+  u_k = u_{k-1} + K_p e_k + K_i I_k + K_d \frac{e_k - e_{k-1}}{\Delta t},
 \end{equation}
 with back-calculation anti-windup when the actuator saturates~\cite{astrom2006}.
 Hand-tuned gains are fixed scenario defaults.
-Optimised PID uses the same bounded optimiser to minimise \(\mathrm{IAE} + 250\times(\text{violation steps})\) on the same plant, noise seed, and limits, with bounds \(K_p\in[0.05,12]\), \(K_i\in[0,0.35]\), \(K_d\in[0,8]\).
+Optimised PID uses the same L-BFGS-B search to minimise \(\mathrm{IAE} + 250\times(\text{violation steps})\) on the same plant and limits, with bounds \(K_p\in[0.05,12]\), \(K_i\in[0,0.35]\), \(K_d\in[0,8]\).
+Optimised PID+FF repeats that search after adding \(u_{\mathrm{ff}}\) from~\eqref{eq:uff} to the PID command, then clipping to the power window and slew limit.
 
 \section{System design and implementation}
 \label{sec:design}
@@ -118,7 +132,7 @@ MPC, hand-tuned PID, and optimised PID all drive the same simulated heater and a
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.95\textwidth]{figures/architecture.png}
-  \caption{Simulation architecture: offset-free MPC and both PID variants act on one heater model.}
+  \caption{Simulation architecture: offset-free MPC, hand-tuned PID, and optimised PID (with optional measured feedforward) act on one heater model.}
   \label{fig:arch}
 \end{figure}
 
@@ -151,19 +165,21 @@ Reference preview & no & yes \\
 \section{Experimental setup}
 Sample time \(\Delta t{=}1\,\mathrm{s}\).
 Default power window \(0\)--\(250\,\mathrm{kW}\) with slew \(25\,\mathrm{kW\,s^{-1}}\).
+The five scenarios below are noiseless; sensor noise appears only in the held-out sweep.
 We use five scenarios:
 
 \begin{enumerate}
+\setlength{\itemsep}{0.15em}
   \item \textbf{Setpoint tracking:} \(80\to 120\,\unitC\) at \(30\,\mathrm{s}\) (duration \(180\,\mathrm{s}\)).
-  \item \textbf{Disturbance rejection:} hold \(115\,\unitC\); heat-loss \(U\) rises \(45\%\) at \(70\,\mathrm{s}\).
-  \item \textbf{Power limits:} cap \(150\,\mathrm{kW}\), slew \(8\,\mathrm{kW\,s^{-1}}\), target \(165\,\unitC\). Hand-tuned PID has rate limiting off in this scenario to show the cost of ignoring slew; MPC and optimised PID stay within limits.
+  \item \textbf{Disturbance rejection:} \(90\to 115\,\unitC\) at \(20\,\mathrm{s}\), from \(90\,\unitC\) and \(110\,\mathrm{kW}\); heat-loss \(U\) rises \(45\%\) at \(70\,\mathrm{s}\) (duration \(200\,\mathrm{s}\)).
+  \item \textbf{Power limits:} \(85\to 165\,\unitC\) at \(15\,\mathrm{s}\) (duration \(200\,\mathrm{s}\)), cap \(150\,\mathrm{kW}\), slew \(8\,\mathrm{kW\,s^{-1}}\). Hand-tuned PID has rate limiting off in this scenario to show the cost of ignoring slew; MPC and optimised PID stay within limits.
   \item \textbf{Model mismatch:} same setpoint test, but plant mass \({+}8\%\), efficiency \({-}6\%\), heat loss \({+}18\%\). MPC still uses the nominal ARX model.
-  \item \textbf{Ambient step:} \(T_{\mathrm{amb}}\) rises by \(8\,\mathrm{K}\) at \(70\,\mathrm{s}\).
+  \item \textbf{Ambient step:} the same \(90\to 115\,\unitC\) reference as the disturbance test; \(T_{\mathrm{amb}}\) rises by \(8\,\mathrm{K}\) at \(70\,\mathrm{s}\) (duration \(200\,\mathrm{s}\)).
 \end{enumerate}
 We also run a robustness check: keep optimised-PID gains from the normal setpoint plant, then switch to the mismatched plant, and compare with MPC and with a PID retuned on the mismatch itself.
 
 \section{Results}
-Blue bold cells mark where MPC is strictly best among the three controllers.
+Blue bold cells mark where MPC is strictly best among the four controllers.
 
 \subsection{Summary table}
 \begin{table}[H]
@@ -177,7 +193,7 @@ Scenario & Metric & MPC & PID & Opt.\ PID & Opt.\ PID+FF \\
 \midrule
 Setpoint & IAE & \mpcbest{869.0} & 2476.9 & 1466.4 & 1466.4 \\
  & Settling [s] & \mpcbest{75} & 179 & 99 & 99 \\
-Disturbance & IAE & \mpcbest{466.2} & 1089.9 & 585.8 & 582.7 \\
+Disturbance & IAE & \mpcbest{466.2} & 1089.9 & 585.8 & 581.7 \\
  & Settling [s] & \mpcbest{47} & 103 & 60 & 60 \\
 Power limits & IAE & \mpcbest{8735.3} & 9153.3 & 9032.6 & 9032.6 \\
  & Violations & \mpcbest{0} & 6 & 0 & 0 \\
@@ -187,40 +203,40 @@ Ambient step & IAE & \mpcbest{415.6} & 1092.4 & 578.3 & 585.0 \\
 \end{tabular}
 \end{table}
 
-Figure~\ref{fig:iae} summarises IAE; hatched bars are MPC wins.
+Figure~\ref{fig:iae} summarises IAE; the labels are MPC's reduction versus optimised PID.
 Figure~\ref{fig:traces} shows the four main responses: MPC reaches the \(120\,\unitC\) step first, stays inside the tight power cap, and recovers well under mismatch, while optimised PID stays close on the heat-loss disturbance.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.82\textwidth]{figures/iae_bars.png}
+  \includegraphics[width=0.68\textwidth]{figures/iae_bars.png}
   \caption{IAE by scenario (y-axis from zero). Percent labels show MPC improvement vs optimised PID.}
   \label{fig:iae}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.88\textwidth]{figures/held_out_summary.png}
+  \includegraphics[width=0.74\textwidth]{figures/held_out_summary.png}
   \caption{Held-out check: lowest-IAE win rate and mean IAE over 100 noise-seeded batch runs (MPC knobs fixed).}
   \label{fig:heldout}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \begin{subfigure}[t]{0.455\textwidth}
+  \begin{subfigure}[t]{0.42\textwidth}
     \includegraphics[width=\linewidth]{figures/setpoint_tracking.png}
     \caption{Setpoint tracking}
   \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.48\textwidth}
+  \begin{subfigure}[t]{0.44\textwidth}
     \includegraphics[width=\linewidth]{figures/disturbance_rejection.png}
     \caption{Disturbance rejection}
   \end{subfigure}
 
-  \vspace{0.35em}
-  \begin{subfigure}[t]{0.48\textwidth}
+  \vspace{0.2em}
+  \begin{subfigure}[t]{0.44\textwidth}
     \includegraphics[width=\linewidth]{figures/power_constraints.png}
     \caption{Power limits}
   \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.48\textwidth}
+  \begin{subfigure}[t]{0.44\textwidth}
     \includegraphics[width=\linewidth]{figures/model_mismatch.png}
     \caption{Model mismatch}
   \end{subfigure}
@@ -243,8 +259,9 @@ Figure~\ref{fig:viol} makes the violation gap visible.
 \subsection{Robustness}
 When optimised-PID gains from the nominal setpoint test are frozen and the mismatched plant is substituted, IAE rises to \(1701.8\).
 MPC on the same mismatched plant stays at \(1088.5\).
-Even the oracle PID retuned on the mismatch itself only reaches \(1666.6\).
-Figure~\ref{fig:rob} shows the comparison.
+A PID retuned on the mismatch itself reaches \(1666.6\); the same retune with measured feedforward reaches \(1611.6\).
+Both remain above MPC.
+Figure~\ref{fig:rob} shows the comparison without the feedforward retune.
 
 \begin{figure}[H]
   \centering
@@ -257,7 +274,7 @@ Figure~\ref{fig:rob} shows the comparison.
 The retuned MPC is the better controller for this constrained heater on the batch evidence: lowest IAE on every primary scenario even against optimised PID with the same measured feedforward (Table~\ref{tab:summary}); fastest settling on the rows shown; zero violations wherever limits bind.
 
 \paragraph{Fair feedforward baseline.}
-Optimised PID+FF re-runs \texttt{pid\_tune.py} with the identical static offset from measured \(T_{\mathrm{amb}}\) and \(U\). It closes most of the gap on disturbance rejection (\(582.7\) vs MPC \(466.2\)) but does not overtake MPC on any primary IAE row.
+Optimised PID+FF repeats the gain search with the temperature-dependent offset~\eqref{eq:uff} from measured \(T_{\mathrm{amb}}\) and \(U\). It narrows the disturbance-rejection gap (\(581.7\) vs MPC \(466.2\)) but does not overtake MPC on any primary IAE row.
 
 \paragraph{Held-out checks (overfitting).}
 With MPC knobs fixed, we re-ran 100 cases (five batch scenarios \(\times\) twenty noise seeds with alternating \(0.15\,^\circ\mathrm{C}\) sensor noise), three unseen setpoint/disturbance timings, and six \(\pm 20\%\) plant-scale variants on setpoint tracking (`held\_out\_validation.json`). Aggregate lowest-IAE win rate: MPC \(100\%\); mean IAE \(2326 \pm 3227\) (MPC) vs \(2672 \pm 3211\) (optimised PID) vs \(2661 \pm 3214\) (optimised PID+FF).
