@@ -12,6 +12,7 @@
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="#interactive-app"><b>Interactive app</b></a> ·
   <a href="#showcase-video"><b>Video</b></a> ·
+  <a href="docs/STUDY.md"><b>Study guide</b></a> ·
   <a href="docs/explainer.md"><b>Explainer</b></a> ·
   <a href="docs/THEORY.md"><b>Theory</b></a> ·
   <a href="HOW-IT-WORKS.md"><b>How it works</b></a> ·
@@ -160,7 +161,7 @@ Simulation plots:
 ## How it works
 
 ```text
-  y_meas ──► offset-free MPC (SciPy on ARX + d_hat)
+  y_meas ──► offset-free MPC (SciPy on ARX + d_hat + measured-load feedforward)
                     │
                     ▼ u [kW]
               CasADi heater plant ──► temperature [°C]
@@ -168,6 +169,41 @@ Simulation plots:
          PID + optimised PID (same plant, same metrics)
 ```
 
-Plain story: [`docs/explainer.md`](docs/explainer.md) · Maths / EE: [`docs/THEORY.md`](docs/THEORY.md) · MPC references: [`docs/mpc_literature.md`](docs/mpc_literature.md) · Engineering notes: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) · Course write-up: [`report/report.pdf`](report/report.pdf) · source [`report/main.tex`](report/main.tex) · notes [`report/README.md`](report/README.md)
+Every second the predictive controller rolls a one-step linear map forty seconds ahead (forty-five on the power-limit batch), under a power window and a slew limit, applies only the first power, and repeats from the new measurement. A PID never rolls that map. It moves power from the temperature error, the accumulated error, and the slope of the error.
+
+The long version, written so you can defend it out loud, is [`docs/STUDY.md`](docs/STUDY.md). It walks the same picture from everyday language up to the gain formula, then lists every core file, every Streamlit control, and why the IAE on the power-limit row is ~8700 while the setpoint row is ~869. Read that before a viva. Quote numbers from the table above and from `report/metrics_summary.json`.
+
+Two comparisons share this repository and they are not the same experiment:
+
+- **The PDF** retunes optimised PID on each scenario, includes an optimised PID that sees the same measured room temperature and heat loss as the MPC, and uses a 150 kW / 8 kW/s cap on the way to 165 °C.
+- **The website** freezes optimised-PID gains from the mild 80→120 °C jump and opens the playground on a different tight-power case (155 °C, 140 kW, 6 kW/s). The scorecard has no feedforward column and no ambient row.
+
+### Where the code lives
+
+| Piece | File | What you would say it does |
+| --- | --- | --- |
+| The solve | `src/mpc_core/mpc.py` | Update the bias, roll the map, minimise the forecast error, return the first legal power |
+| Measured-load correction and Kalman gain | `src/mpc_core/measured_disturbance.py` | Extra kilowatts from a change in \(T_{\mathrm{amb}}\) or \(U\); observer gain ≈ 2.03 |
+| The map | `src/mpc_core/identified.py` | Stored \(a\), \(b\). Demo fit \(a=0.978\), \(b=0.042\) |
+| The truck | `src/mpc_core/twin/ibh.py` | One heat-balance step, CasADi, no numbers baked in |
+| One closed-loop second | `src/mpc_core/sim/simulate.py` | Same plant for MPC and both PIDs |
+| Named tests | `src/mpc_core/sim/scenarios.py` | Setpoint, heat-loss, power limits. Ambient and mismatch are built in the metrics script |
+| PID step / PID search | `src/mpc_core/sim/pid.py`, `pid_tune.py` | Incremental law with anti-windup; offline IAE search |
+| Scores | `src/mpc_core/sim/metrics.py` | IAE, ISE, overshoot, ±3% settling, violation steps, energy |
+| Website policy | `src/mpc_core/sim/playground.py` | Presets, and optimised PID frozen after one mild-jump search |
+| Pages | `app.py`, `ui_pages/` | Overview, Playground, Step-through, Scorecard |
+
+### What the metrics are
+
+All six are computed on the true temperature, not on the noisy measurement.
+
+- **IAE** is the area between temperature and target (°C·s). It is the number the report ranks on. A big IAE on the power-limit row means the 165 °C target cannot be held at 150 kW, for every controller. Compare inside the row.
+- **ISE** squares the error first, so a brief large miss counts more than a long small one.
+- **Overshoot** is how far the temperature goes past the target it is heading for. A controller that never arrives can score zero. That is lateness, not a clean landing.
+- **Settling** is the last time the temperature was outside ±3% of the late target. If it never enters that band, the metric is the end of the run. On the power-limit test that happens to all three.
+- **Limit hits** count samples outside the power window or steps larger than the slew. MPC records zero because the optimiser’s box is the limit. The hand-tuned PID records six on the report’s power-limit test because that scenario turns its rate limit off.
+- **Energy** is kilowatt-hours of coil power. Lower is not “won the control problem.” The hand PID can spend less by breaking the slew limit.
+
+Plain story: [`docs/explainer.md`](docs/explainer.md) · Full study guide: [`docs/STUDY.md`](docs/STUDY.md) · Maths: [`docs/THEORY.md`](docs/THEORY.md) · MPC references: [`docs/mpc_literature.md`](docs/mpc_literature.md) · Knob list: [`HOW-IT-WORKS.md`](HOW-IT-WORKS.md) · Course write-up: [`report/report.pdf`](report/report.pdf) · source [`report/main.tex`](report/main.tex) · notes [`report/README.md`](report/README.md)
 
 Educational use. Licences: [`CREDITS.md`](CREDITS.md).

@@ -227,7 +227,12 @@ with ctrl_col:
             ki = st.slider("PID Ki", 0.0, 0.3, float(p.pid_ki), 0.005, key=f"ki_{pk}")
             kd = st.slider("PID Kd", 0.0, 5.0, float(p.pid_kd), 0.1, key=f"kd_{pk}")
             horizon = st.slider(
-                "MPC horizon [steps]", 5, 40, int(p.mpc_horizon), key=f"hor_{pk}"
+                "MPC horizon [steps]",
+                5,
+                60,
+                int(p.mpc_horizon),
+                key=f"hor_{pk}",
+                help="Tight-power preset uses 45. The batch power-limit run uses 45 as well.",
             )
             q_weight = st.slider(
                 "MPC tracking weight",

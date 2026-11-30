@@ -15,7 +15,7 @@ British spelling. Prefer numbers from `metrics_summary.json` after a metrics reb
 ## What the numbers mean
 
 - **Batch scenarios** in `metrics_summary.json → scenarios`: setpoint tracking, disturbance rejection, power constraints, model mismatch, ambient step, plus a robustness check that reuses nominal-tuned PID gains under mismatch.
-- **MPC params** under `mpc_params_retuned`: `N=40` (45 on the power scenario), `Nu=1`, `Qt=50`, `R=0`, observer gain `1.0`, **reference preview** on. Legacy comparison (`mpc_params_legacy`, `legacy_vs_retuned_setpoint_iae`) is the pre-retune `N=25`, no preview, `Qt=0` run.
+- **MPC params** under `mpc_params_retuned`: `N=40` (45 on the power scenario), `Nu=1`, `Qt=50`, `R=0`, observer gain about **2.03**, **reference preview** on. Legacy comparison (`mpc_params_legacy`, `legacy_vs_retuned_setpoint_iae`) is the pre-retune `N=25`, no preview, `Qt=0`, gain `1` run.
 - **UI / README proof table** should match the retuned settling times and limit hits from this JSON after a metrics rebuild. Streamlit still freezes optimised-PID gains from the mild setpoint case for the fair UI comparison; batch scripts retune per scenario for the report tables.
 - Simulation PNGs under `figures/<scenario>.png` are produced by the metrics script. Architecture / bar charts (`architecture.png`, `iae_bars.png`, …) come from the charts script. Streamlit screenshots come from `docs/` at report freeze time. The opening MPC loop figure is a whitened copy of `assets/mpc-infographic.png`. Video poster / animation preview frames are **not** included in the PDF.
 

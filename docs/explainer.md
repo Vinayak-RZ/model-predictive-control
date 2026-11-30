@@ -136,7 +136,7 @@ You can run three controller stories on the same heater story:
 | **MPC** | Plans ahead with a model; hard power limits inside the optimiser |
 | **PID** | Reacts to the temperature error now / over time / how fast it is changing; no preview |
 | **Optimised PID** | Still a PID online, but its three gains were chosen offline by an optimiser on the same scenario |
-| **Optimised PID + FF** | Same optimiser, plus the **same** measured `T_amb`/`U` static feedforward MPC uses (`pid_measured_feedforward=True`) |
+| **Optimised PID + FF** | Same search, plus the same temperature-dependent `T_amb`/`U` power correction MPC puts inside the predictor. On the PID it is added after the control law, then clipped (`pid_measured_feedforward=True`) |
 
 ---
 
@@ -217,7 +217,7 @@ Use this script almost verbatim:
 | Weights | `Q=1`, `Q_t=50`, `R=0` | Preview + terminal cost improved setpoint IAE; move penalty trials hurt on this slow plant |
 | Observer | Kalman gain ≈ **2** on `d̂` | Faster bias tracking after heat-loss / ambient events (see literature note) |
 | Feedforward | Measured `T_amb`, `U` in prediction | Maps known load change to extra power before feedback alone catches up |
-| PID | Position form + anti-windup | Standard teaching baseline; same limits as MPC |
+| PID | Incremental command: \(u_k = u_{k-1} + K_p e + K_i I + K_d D\), with \(I\) accumulating \(e\Delta t\), plus anti-windup | Standard teaching baseline; same limits as MPC |
 | Optimised PID | SciPy L-BFGS-B per scenario | Fair strong baseline—not handicapped when MPC improved |
 
 ---
@@ -265,10 +265,13 @@ Tuned as a scalar Kalman gain for the bias state (`kalman_disturbance_observer_g
 ### 5. PID (comparison)
 
 \[
-u_k = K_p e_k + K_i \sum e + K_d \frac{e_k - e_{k-1}}{\Delta t}, \quad e = r - y^{\mathrm{meas}}
+I_k = I_{k-1} + e_k\,\Delta t,
+\quad
+u_k = u_{k-1} + K_p e_k + K_i I_k + K_d \frac{e_k - e_{k-1}}{\Delta t},
+\quad e = r - y^{\mathrm{meas}}
 \]
 
-Optimised gains minimise IAE + violation penalty on the **same** plant (`pid_tune.py`).
+The integral is a sum of \(e\,\Delta t\), not a raw sum of errors. If the command hits the power window, the integral is back-calculated so it stops winding. Optimised gains minimise IAE plus a violation penalty on the same plant (`pid_tune.py`). The report retunes those gains per scenario. The Streamlit app freezes the gains found on the mild setpoint jump.
 
 ---
 
@@ -302,9 +305,9 @@ Optimised gains minimise IAE + violation penalty on the **same** plant (`pid_tun
 Run `streamlit run app.py` or `python3 examples/run_simulations.py`. Walk scenarios in this order:
 
 1. **Setpoint tracking** — Watch MPC begin raising power before 30 s because preview sees the upcoming 120 °C target; compare settling vs PID.
-2. **Disturbance rejection** — At 70 s, heat loss jumps; MPC feedforward + \(\hat d\) recover before optimised PID’s retuned gains finish integrating error.
-3. **Ambient step** — Same timing, ambient rises 8 °C; MPC trims power via negative feedforward while holding 115 °C.
-4. **Power limits** — Target 165 °C with 150 kW cap; MPC saturates smoothly at zero violations; note PID violation count on the scorecard.
+2. **Disturbance rejection** — The reference steps \(90\to 115\,^\circ\mathrm{C}\) at 20 s. At 70 s, heat loss jumps 45%. MPC feedforward plus \(\hat d\) recover before a PID that only sees temperature error.
+3. **Ambient step** — Same reference, not a hold that was already at 115 °C. At 70 s ambient rises 8 °C, so the workpiece needs less power to stay at the same temperature. \(u_{\mathrm{ff}}\) goes negative and MPC trims the coil.
+4. **Power limits (report)** — Target steps to 165 °C under a 150 kW / 8 kW/s cap. MPC stays at zero violations. The Streamlit “Tight power” preset is a *different* case (155 °C, 140 kW, 6 kW/s). Do not quote one scenario’s numbers for the other. The scorecard file can also disagree with the PDF; the numbers to defend are in `report/metrics_summary.json`.
 5. **Model mismatch** — Plant parameters drift; MPC bias absorbs much of the gap; frozen optimised-PID gains degrade (robustness figure in the PDF).
 
 On **Step-through**, pause one MPC tick: read predicted temperature curve, planned power, and active constraints caption.

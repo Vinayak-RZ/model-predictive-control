@@ -37,27 +37,28 @@ innovation (`refresh_disturbance`):
   `d0 = (1 - a) * y_meas - b * u_current`
 - Later runs:  
   `y_pred = a * last_y + b * last_u + d_hat`, then  
-  `d_hat ← d_hat + (y_meas - y_pred)`
+  `d_hat ← d_hat + observer_gain * (y_meas - y_pred)`  
+  Lab default `observer_gain` is about **2.03**, from `kalman_disturbance_observer_gain`.
+
+When the closed loop passes a measured plant (`T_amb`, `U`), the roll-out is not `b * u`. It is `b * (u + u_ff)`, with `u_ff` from `steady_state_loss_offset_kw` in `measured_disturbance.py`. On the nominal plant `u_ff` is 0.
 
 ## Cost function
 
-For a candidate held input `u` over the horizon, the predictor rolls
+For a candidate input sequence the predictor rolls
 
 ```text
-y ← a * y + b * u + d_hat
+y ← a * y + b * (u + u_ff) + d_hat
 ```
 
-for `horizon_steps` steps. The cost is the sum of squared tracking errors:
+for `horizon_steps` steps. The cost is
 
 ```text
-J(u) = sum_i (y_i - y_ref)^2
+J = tracking_weight * sum((y - r)^2) + terminal_weight * (y_last - r_last)^2 + move_weight * sum(du^2)
 ```
 
-There is **no move-weight term** in this coursework controller. The module
-docstring states that explicitly so that nothing is invented.
+Lab defaults: `tracking_weight = 1`, `terminal_weight = 50`, `move_weight = 0`. The move penalty is implemented and left at zero after a sweep; do not tell a viva it was never coded.
 
-Decision variables: a **single** held input for the whole horizon (one degree
-of freedom for this SISO implementation).
+With `control_horizon = 1` there is one decision variable, held for the whole horizon (`_expand_control_sequence`). If `control_horizon > 1`, the last free move is held and successive moves are constrained by `|Δu| ≤ max_step` inside SLSQP. The shipped runs stay at 1.
 
 ## Constraints
 
@@ -92,9 +93,7 @@ Horizon and solver time limit are required function arguments.
 
 ## Prediction and control horizons
 
-The prediction horizon is `horizon_steps`. The control move is a single held
-value for that whole horizon (control horizon effectively one block of length
-`horizon_steps`).
+The prediction horizon is `horizon_steps` (how far the temperature forecast goes). The control horizon is `control_horizon` (how many of those steps are free decisions). They are not the same number. A control horizon of 1 means one free power, then hold, across all `horizon_steps` forecast steps.
 
 Illustrative values used in the lab defaults (`default_demo_config`):
 

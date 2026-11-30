@@ -35,7 +35,11 @@ If you only need the kitchen-table story, stop at [explainer.md](explainer.md).
 | Sample time | \(\Delta t\) | `dt_s` |
 | Linear prediction model | \(a, b\) | `IdentifiedLinearModel` |
 | Integrating disturbance | \(\hat{d}\) | `MpcState.d_hat` |
-| Horizon length | \(N\) | `horizon_steps` |
+| Observer gain | \(g\) | `observer_gain` (Kalman, about 2.03 on the demo ARX) |
+| Measured-load feedforward | \(u_{\mathrm{ff}}\) | `steady_state_loss_offset_kw` |
+| Horizon length | \(N\) | `horizon_steps` (40; 45 on the power-limit batch) |
+| Free moves | \(N_u\) | `control_horizon` (1 in the shipped controller) |
+| Terminal weight | \(Q_t\) | `terminal_weight` (50) |
 | PID gains | \(K_p, K_i, K_d\) | `PIDGains` |
 
 ```mermaid
@@ -109,12 +113,24 @@ You *could* embed the nonlinear ODE in a heavy NLP. This coursework uses a **fas
 ### SISO ARX form
 
 \[
-y_{k+1} = a\, y_k + b\, u_k + \hat{d}
+u_{\mathrm{ff}}
+=
+\frac{
+  U_{\mathrm{m}}(y - T_{\mathrm{amb,m}})
+  -
+  U_{\mathrm{n}}(y - T_{\mathrm{amb,n}})
+}{\eta \cdot 1000}
+\qquad\text{(kW)}
+\]
+
+\[
+y_{k+1} = a\, y_k + b\, (u_k + u_{\mathrm{ff}}) + \hat{d}
 \]
 
 - \(y\): temperature used by the MPC (°C)
-- \(u\): coil power command (same units as in the identified experiment)
-- \(a, b\): fit coefficients from an identification experiment (`IdentifiedLinearModel`)
+- \(u\): coil power the optimiser is choosing (kW in the demo)
+- \(u_{\mathrm{ff}}\): extra power implied by a *measured* change in ambient temperature or heat-loss coefficient, recomputed every sample from the current \(y\). It is zero while the plant still matches the fit.
+- \(a, b\): fit coefficients (`IdentifiedLinearModel`). Demo card: \(a = 0.978\), \(b = 0.042\), residual RMS \(0.35\,^\circ\mathrm{C}\) on a 120 s step.
 - \(\hat{d}\): integrating disturbance (next section) — not part of the raw fit record
 
 The module **never invents** \(a, b\); it refuses \(b = 0\) and bad sample metadata.
@@ -133,7 +149,7 @@ Illustrative unit-test ARX only: \(a = 0.9\), \(b = 0.05\) ⇒ \(K_{\mathrm{ss}}
 Given \(y_0 = y_{\mathrm{meas}}\), \(\hat{d}\), and a candidate sequence \(u_0,\ldots,u_{N-1}\):
 
 \[
-y_{i+1} = a\, y_i + b\, u_i + \hat{d},
+y_{i+1} = a\, y_i + b\, (u_i + u_{\mathrm{ff}}) + \hat{d},
 \quad i = 0,\ldots,N-1
 \]
 
@@ -154,45 +170,46 @@ At each sample:
 
 ### Decision variables (move blocking)
 
-Instead of freeing every \(u_i\), the code optimises **increments** \(\Delta u_0,\ldots,\Delta u_{n_u-1}\) (`n_u_moves`, default **1**), integrates them from the current \(u_0\), clips to the power window, and **holds the last free value** for the remainder of the horizon (`_deltas_to_sequence` in [`mpc.py`](../src/mpc_core/mpc.py)).
+The shipped controller does **not** free a new power at every future second. It frees \(N_u\) powers (`control_horizon`, default **1**) and **holds the last free value** for the rest of the horizon (`_expand_control_sequence` in [`mpc.py`](../src/mpc_core/mpc.py)). It does not optimise a chain of increments, and it does not ramp a per-step weight up to 2.5 near the end of the horizon. The decision is a held power. The terminal weight is one extra term on the last predicted error.
 
-Rate limits appear as box bounds on each \(\Delta u\):
-
-\[
-|\Delta u_j| \le \Delta u_{\max}
-\]
-
-The first applied move is also clipped into the one-step feasible set
+With \(N_u = 1\) the only decision is one power \(u\), and the one-step rate limit is a box:
 
 \[
-u^\star \in
+u \in
 \bigl[\max(u_{\min},\, u_0 - \Delta u_{\max}),\;
 \min(u_{\max},\, u_0 + \Delta u_{\max})\bigr].
 \]
 
+If \(N_u > 1\), later free moves are kept inside the power window and successive moves are kept within \(\Delta u_{\max}\) by inequality constraints. The lab defaults never take that branch: a sweep found that extra free moves plus a move penalty raised IAE on this slow heater. The solver then switches from L-BFGS-B to SLSQP, because L-BFGS-B only accepts bounds, not those inequalities.
+
 ### Cost (what “best” means here)
 
-With predicted temperatures \(y_i\) and reference \(y_{\mathrm{ref}}\):
+With predicted temperatures \(y_i\) and the previewed reference \(r_i\):
 
 \[
 J
 =
-w
-\sum_{i=0}^{N-1}
-w_i\, (y_i - y_{\mathrm{ref}})^2
+Q \sum_{i=1}^{N} (y_i - r_i)^2
++
+Q_t (y_N - r_N)^2
++
+R \sum (\Delta u)^2
 \]
 
-- \(w\): `tracking_weight` (default 1)
-- \(w_i = 1\) early in the horizon; from about the last third of the horizon, \(w_i = 2.5\) (**terminal emphasis**) so late errors matter more
-- There is **no move-suppression term** in this coursework controller (documented on purpose so nothing is invented)
+- \(Q\): `tracking_weight`, default 1
+- \(Q_t\): `terminal_weight`, default **50**. It is added *on top of* the sum, so the last error is counted once in the sum and again, fifty times heavier, at the end.
+- \(R\): `move_weight`, default **0**. The knob exists. The retune left it at zero.
+- \(r_i\): the future setpoint, including a step that has not happened yet (`mpc_preview=True`). Without preview every \(r_i\) is today’s setpoint, and the controller cannot start the move early.
 
-Constraints are the power window and max step above — treated as bounds in the solver, not soft penalties inside \(J\).
+Constraints stay outside \(J\). They are bounds (and inequalities if \(N_u > 1\)), not a penalty you can pay to break them.
 
 ### Solver
 
-- Library: SciPy `minimize`, method **`L-BFGS-B`**
-- Soft wall clock: objective raises `MpcTimedOut` if `time_limit_s` is exceeded
-- Return: first-move proposal, predicted \(y\) sequence, active constraint tags, updated `MpcState`
+- Library: SciPy `minimize`
+- Method: **`L-BFGS-B`** when \(N_u = 1\) (the lab). **`SLSQP`** when \(N_u > 1\).
+- Soft wall clock: the objective raises `MpcTimedOut` if `time_limit_s` (2 s) is exceeded
+- After the solve, the first move is clipped again into the one-step feasible box
+- Return: first-move proposal, predicted \(y\) sequence, planned \(u\) sequence, active constraint tags (`window` or `max_step`), updated `MpcState`
 
 ### Offset-free disturbance (why \(\hat{d}\))
 
@@ -202,8 +219,8 @@ A constant model bias or slow load change would leave a steady tracking offset i
   \(\hat{d}_0 = (1-a)\, y_{\mathrm{meas}} - b\, u_{\mathrm{current}}\)
 - **Later runs:**  
   \(y_{\mathrm{pred}} = a\, y_{\mathrm{last}} + b\, u_{\mathrm{last}} + \hat{d}\),  
-  then \(\hat{d} \leftarrow \hat{d} + (y_{\mathrm{meas}} - y_{\mathrm{pred}})\)  
-  (full innovation correction; no separate observer gain)
+  then \(\hat{d} \leftarrow \hat{d} + g\,(y_{\mathrm{meas}} - y_{\mathrm{pred}})\)  
+  with \(g \approx 2.03\). That gain is the steady-state Kalman gain for a random-walk bias (process variance 0.35, measurement variance 0.12) on a plant pole \(a = 0.978\), then clamped to \([1, 4]\). A unit gain left disturbance IAE worse than a scenario-tuned PID; this gain is what closed that gap.
 
 That is the “offset-free” label in the README: the controller absorbs persistent prediction error into \(\hat{d}\) so the plan can cancel it.
 
@@ -211,7 +228,7 @@ That is the “offset-free” label in the README: the controller absorbs persis
 flowchart TB
   yMeas[y_meas]
   refresh[refresh_disturbance]
-  buildPlan[Build_u_sequence_from_deltas]
+  buildPlan[Hold_last_free_move]
   predict[Roll_linear_model]
   cost[Evaluate_J]
   solver[L-BFGS-B]
@@ -276,7 +293,12 @@ J_{\mathrm{tune}}
 
 Default \(\lambda = 250\). Gain bounds in code: \(K_p \in [0.05, 12]\), \(K_i \in [0, 0.35]\), \(K_d \in [0, 8]\`.
 
-**Fairness:** MPC, PID, and tuned PID share the same plant twin path, noise seed options, and limit objects via `simulate.run_closed_loop`. Optimised PID is therefore a strong baseline: scenario-specific offline search, still no preview online.
+**Two different “optimised PID” stories.** Do not mix them in a viva.
+
+1. **Report / batch** (`scripts/rebuild_report_metrics.py`): the search is repeated *on each scenario*, with \(\lambda = 250\). A fourth column, optimised PID+FF, adds the same \(u_{\mathrm{ff}}\) after the PID law, then clips to the window and the slew, and the gains are searched again with that term present. On those tables MPC still has the lowest IAE in every row.
+2. **Streamlit** (`playground.run_triple`): the search runs *once* on the mild \(80\to 120\,^\circ\mathrm{C}\) jump, with the rate limit off and \(\lambda = 0\), and those three gains are then frozen on every preset and on the scorecard. That is the harsher, more realistic comparison: nobody retunes the PID because the door opened.
+
+Both share the plant, the sample time, and the limit objects inside one call to `run_closed_loop`. They do not share the gain vector.
 
 ---
 
@@ -299,10 +321,11 @@ Let \(e(t) = y_{\mathrm{ref}}(t) - y(t)\), discrete with steps \(\Delta t_k\).
 
 | Scenario | Engineering question |
 | --- | --- |
-| Setpoint tracking | Who reaches the new temperature band cleanly? |
-| Disturbance rejection | Who recovers when heat loss jumps? (\(U\) bump; \(\hat{d}\) helps MPC) |
-| Power / rate limits | Who stays feasible when the target is aggressive? |
-| Model mismatch | How much does MPC degrade when the twin ≠ the linear model? |
+| Setpoint tracking | \(80\to 120\,^\circ\mathrm{C}\) at 30 s, 180 s. Who reaches the new band with less area of error? |
+| Disturbance rejection | \(90\to 115\,^\circ\mathrm{C}\) at 20 s, then \(U\) × 1.45 at 70 s, 200 s. Not a pure hold at 115 °C. |
+| Ambient step | Same reference as the disturbance run; \(T_{\mathrm{amb}}\) rises 8 K at 70 s. |
+| Power / rate limits | \(85\to 165\,^\circ\mathrm{C}\) at 15 s, cap 150 kW, slew 8 kW/s, 200 s. Hand-tuned PID has the rate limit switched off, on purpose. |
+| Model mismatch | Same setpoint test; plant mass +8%, efficiency −6%, heat loss +18%. The ARX stays nominal. |
 
 Numbers and figures live in [report/report.md](../report/report.md) — this document does not duplicate the tables.
 
@@ -310,15 +333,15 @@ Numbers and figures live in [report/report.md](../report/report.md) — this doc
 
 1. **MPC** encodes preview + constraints as an explicit optimisation; compute cost is a small NLP each sample.
 2. **PID** encodes present/past/trend of error; compute cost is negligible; constraint handling is outer clamping unless you add structure.
-3. **Optimised PID** shows that “PID lost” is often “PID not retuned”; offline search can win on IAE for *that* scenario without becoming predictive.
-4. **Offset-free** linear MPC still depends on a usable model; mismatch shrinks the gap to feedback-only methods.
+3. **Optimised PID** shows that a plain hand tune is not the strongest feedback baseline. On *these* batch numbers the search still does not overtake MPC on IAE, including when it is given the same measured-load feedforward. That is a result, not a law of control.
+4. **Offset-free** linear MPC still depends on a usable model. Mismatch raises MPC’s IAE (869 → 1088 on the setpoint test) and raises the PID’s by more. The bias absorbs a constant error; it does not turn the ARX into the nonlinear twin.
 
 ---
 
 ## Where the picture breaks (theory level)
 
 - Linear ARX + \(\hat{d}\) ≠ nonlinear heat balance; local validity only.
-- Default \(n_u = 1\) is move-blocked simplicity, not full multi-move industrial MPC.
+- Default \(N_u = 1\) is move-blocked simplicity, not full multi-move industrial MPC. The decision variable is a held power, not a string of increments.
 - No state (temperature) inequality constraints — only input window/rate.
 - Identification, model cards, and thresholds exist for gating; production would add move weights, MIMO, and harder validation.
 - Illustrative parameters: do not cite coursework numbers as site data.
