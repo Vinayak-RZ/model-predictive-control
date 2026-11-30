@@ -183,8 +183,8 @@ Two comparisons share this repository and they are not the same experiment:
 | Piece | File | What you would say it does |
 | --- | --- | --- |
 | The solve | `src/mpc_core/mpc.py` | Update the bias, roll the map, minimise the forecast error, return the first legal power |
-| Measured-load correction and Kalman gain | `src/mpc_core/measured_disturbance.py` | Extra kilowatts from a change in \(T_{\mathrm{amb}}\) or \(U\); observer gain ≈ 2.03 |
-| The map | `src/mpc_core/identified.py` | Stored \(a\), \(b\). Demo fit \(a=0.978\), \(b=0.042\) |
+| Measured-load correction and Kalman gain | `src/mpc_core/measured_disturbance.py` | Extra kilowatts from a change in $T_{\mathrm{amb}}$ or $U$; observer gain ≈ 2.03 |
+| The map | `src/mpc_core/identified.py` | Stored $a$, $b$. Demo fit $a=0.978$, $b=0.042$ |
 | The truck | `src/mpc_core/twin/ibh.py` | One heat-balance step, CasADi, no numbers baked in |
 | One closed-loop second | `src/mpc_core/sim/simulate.py` | Same plant for MPC and both PIDs |
 | Named tests | `src/mpc_core/sim/scenarios.py` | Setpoint, heat-loss, power limits. Ambient and mismatch are built in the metrics script |
